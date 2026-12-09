@@ -16,6 +16,7 @@ export async function useMultiFileAuthStateRedisDb(
     try {
       return await cache.hSet(instanceName, key, data);
     } catch (error) {
+      if (key === 'creds') throw new Error('Failed to persist WhatsApp credentials');
       return logger.error({ localError: 'writeData', error });
     }
   };
@@ -24,6 +25,7 @@ export async function useMultiFileAuthStateRedisDb(
     try {
       return await cache.hGet(instanceName, key);
     } catch (error) {
+      if (key === 'creds') throw new Error('Failed to load WhatsApp credentials');
       logger.error({ localError: 'readData', error });
       return;
     }

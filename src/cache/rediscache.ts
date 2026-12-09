@@ -30,12 +30,13 @@ export class RedisCache implements ICache {
     try {
       const data = await this.client.hGet(this.buildKey(key), field);
 
-      if (data) {
+      if (data || (field === 'creds' && data !== null)) {
         return JSON.parse(data, BufferJSON.reviver);
       }
 
       return null;
     } catch (error) {
+      if (field === 'creds') throw new Error('Failed to load WhatsApp credentials');
       this.logger.error(error);
     }
   }
@@ -54,6 +55,7 @@ export class RedisCache implements ICache {
 
       await this.client.hSet(this.buildKey(key), field, json);
     } catch (error) {
+      if (field === 'creds') throw new Error('Failed to persist WhatsApp credentials');
       this.logger.error(error);
     }
   }

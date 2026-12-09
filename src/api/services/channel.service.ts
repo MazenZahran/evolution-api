@@ -13,7 +13,9 @@ import { Auth, Chatwoot, ConfigService, HttpServer, Proxy } from '@config/env.co
 import { Logger } from '@config/logger.config';
 import { NotFoundException } from '@exceptions';
 import { Contact, Message, Prisma } from '@prisma/client';
+import { hasPairedCredentials } from '@utils/baileys-pairing-lifecycle';
 import { createJid } from '@utils/createJid';
+import { sessionDiagnostic, SessionDiagnosticFacts, SessionDiagnosticKind } from '@utils/session-diagnostic';
 import { WASocket } from 'baileys';
 import { isArray } from 'class-validator';
 import EventEmitter2 from 'eventemitter2';
@@ -33,6 +35,17 @@ export class ChannelStartupService {
 
   public client: WASocket;
   public readonly instance: wa.Instance = {};
+  public pairingError: 'credentials_write_failed' | 'credentials_read_failed' | null = null;
+  public lastDisconnect: { at: string; statusReason: number | null; eventId: string } | null = null;
+  private diagnosticSequence = 0;
+
+  public emitConnectionDiagnostic(kind: SessionDiagnosticKind, facts: SessionDiagnosticFacts = {}) {
+    const diagnostic = sessionDiagnostic(kind, ++this.diagnosticSequence, facts);
+    void this.sendDataWebhook(Events.CONNECTION_UPDATE, { diagnostic_only: true, diagnostic }, true, ['webhook']).catch(
+      () => this.logger.warn({ event: 'connection.diagnostic_delivery_failed', instance: this.instance.name }),
+    );
+    return diagnostic;
+  }
   public readonly localChatwoot: wa.LocalChatwoot = {};
   public readonly localProxy: wa.LocalProxy = {};
   public readonly localSettings: wa.LocalSettings = {};
@@ -126,6 +139,10 @@ export class ChannelStartupService {
 
   public get wuid() {
     return this.instance.wuid;
+  }
+
+  public get pairingRegistered(): boolean {
+    return hasPairedCredentials(this.instance.authState?.state.creds);
   }
 
   public async loadWebhook() {

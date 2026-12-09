@@ -3,6 +3,7 @@ import { CacheService } from '@api/services/cache.service';
 import { CacheConf, configService } from '@config/env.config';
 import { Logger } from '@config/logger.config';
 import { INSTANCE_DIR } from '@config/path.config';
+import { readCredentialRecord } from '@utils/read-credential-record';
 import { AuthenticationState, BufferJSON, initAuthCreds, WAProto as proto } from 'baileys';
 import fs from 'fs/promises';
 import path from 'path';
@@ -40,19 +41,12 @@ export async function saveKey(sessionId: string, keyJson: any): Promise<any> {
       data: { creds: JSON.stringify(keyJson) },
     });
   } catch {
-    return null;
+    throw new Error('Failed to persist WhatsApp credentials');
   }
 }
 
 export async function getAuthKey(sessionId: string): Promise<any> {
-  try {
-    const register = await keyExists(sessionId);
-    if (!register) return null;
-    const auth = await prismaRepository.session.findUnique({ where: { sessionId: sessionId } });
-    return JSON.parse(auth?.creds);
-  } catch {
-    return null;
-  }
+  return readCredentialRecord(() => prismaRepository.session.findUnique({ where: { sessionId } }));
 }
 
 async function deleteAuthKey(sessionId: string): Promise<any> {
@@ -121,9 +115,13 @@ export default async function useMultiFileAuthStatePrisma(
         rawData = await getAuthKey(sessionId);
       }
 
-      const parsedData = JSON.parse(rawData, BufferJSON.reviver);
+      const parsedData = JSON.parse(
+        typeof rawData === 'string' ? rawData : JSON.stringify(rawData),
+        BufferJSON.reviver,
+      );
       return parsedData;
     } catch {
+      if (key === 'creds') throw new Error('Failed to load WhatsApp credentials');
       return null;
     }
   }

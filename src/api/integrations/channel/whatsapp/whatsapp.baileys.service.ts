@@ -80,8 +80,11 @@ import ffmpegPath from '@ffmpeg-installer/ffmpeg';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
+import { processBaileysAuthEvents } from '@utils/baileys-pairing-lifecycle';
+import { ConnectionRecovery } from '@utils/connection-recovery';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
+import { liveBaileysConnection } from '@utils/live-baileys-connection';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
 import { status } from '@utils/renderStatus';
@@ -251,6 +254,27 @@ export class BaileysStartupService extends ChannelStartupService {
   private endSession = false;
   private logBaileys = this.configService.get<Log>('LOG').BAILEYS;
   private eventProcessingQueue: Promise<void> = Promise.resolve();
+  private connectionAttempt: Promise<WASocket> | undefined;
+  private readonly connectionRecovery = new ConnectionRecovery(
+    () => this.canRecoverConnection(),
+    () => this.connectToWhatsapp(this.phoneNumber, true),
+    undefined,
+    (kind, facts) => {
+      this.emitConnectionDiagnostic(kind, facts);
+    },
+  );
+
+  private canRecoverConnection(): boolean {
+    return (
+      !this.endSession &&
+      waMonitor.waInstances[this.instance.name] === this &&
+      !this.client?.ws?.isOpen &&
+      this.stateConnection.state !== 'connecting' &&
+      ![401, 402, 403, 406].includes(this.stateConnection.statusReason) &&
+      this.pairingError !== 'credentials_write_failed' &&
+      Boolean(this.pairingRegistered || this.instance.wuid || this.instance.ownerJid)
+    );
+  }
 
   // Cache TTL constants (in seconds)
   private readonly MESSAGE_CACHE_TTL_SECONDS = 5 * 60; // 5 minutes - avoid duplicate message processing
@@ -261,10 +285,12 @@ export class BaileysStartupService extends ChannelStartupService {
   public phoneNumber: string;
 
   public get connectionStatus() {
-    return this.stateConnection;
+    return liveBaileysConnection(this.stateConnection, this.client?.ws?.isOpen);
   }
 
   public async logoutInstance() {
+    this.endSession = true;
+    this.connectionRecovery.cancel();
     this.messageProcessor.onDestroy();
     await this.client?.logout('Log out instance: ' + this.instanceName);
 
@@ -323,6 +349,9 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   public get qrCode(): wa.QrCode {
+    if (this.pairingError || this.pairingRegistered) {
+      return { count: this.instance.qrcode?.count };
+    }
     return {
       pairingCode: this.instance.qrcode?.pairingCode,
       code: this.instance.qrcode?.code,
@@ -332,6 +361,7 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>) {
+    let diagnostic: Record<string, unknown> | undefined;
     if (qr) {
       if (this.instance.qrcode.count === this.configService.get<QrCode>('QRCODE').LIMIT) {
         this.sendDataWebhook(Events.QRCODE_UPDATED, {
@@ -385,8 +415,11 @@ export class BaileysStartupService extends ChannelStartupService {
           return;
         }
 
+        if (this.pairingError || this.pairingRegistered) return;
+
         this.instance.qrcode.base64 = base64;
         this.instance.qrcode.code = qr;
+        if (this.instance.qrcode.count === 1) this.emitConnectionDiagnostic('qr_ready');
 
         this.sendDataWebhook(Events.QRCODE_UPDATED, {
           qrcode: { instance: this.instance.name, pairingCode: this.instance.qrcode.pairingCode, code: qr, base64 },
@@ -424,12 +457,31 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (connection === 'close') {
+      const statusReason = (lastDisconnect?.error as Boom)?.output?.statusCode;
+      diagnostic = this.emitConnectionDiagnostic(statusReason === 515 ? 'pairing_restart' : 'disconnected', {
+        state: 'close',
+        reason_code: statusReason,
+        retryable: ![401, 402, 403, 406].includes(statusReason),
+      });
+      this.lastDisconnect = {
+        at: diagnostic.occurred_at as string,
+        statusReason: Number.isInteger(statusReason) ? statusReason : null,
+        eventId: diagnostic.event_id as string,
+      };
+      this.logger.warn({ event: 'connection.closed', instance: this.instance.name, ...this.lastDisconnect });
+    }
+
+    // Keep storage failures visible instead of replacing the saved identity.
+    if (this.pairingError) return;
+
+    if (connection === 'close') {
       const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
       const codesToNotReconnect = [DisconnectReason.loggedOut, DisconnectReason.forbidden, 402, 406];
       const shouldReconnect = !codesToNotReconnect.includes(statusCode);
       if (shouldReconnect) {
         await this.connectToWhatsapp(this.phoneNumber);
       } else {
+        this.connectionRecovery.cancel();
         this.sendDataWebhook(Events.STATUS_INSTANCE, {
           instance: this.instance.name,
           status: 'closed',
@@ -460,11 +512,17 @@ export class BaileysStartupService extends ChannelStartupService {
         this.client?.ws?.close();
         this.client.end(new Error('Close connection'));
 
-        this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+        this.sendDataWebhook(Events.CONNECTION_UPDATE, {
+          instance: this.instance.name,
+          ...this.stateConnection,
+          diagnostic,
+        });
       }
     }
 
     if (connection === 'open') {
+      this.connectionRecovery.cancel();
+      diagnostic = this.emitConnectionDiagnostic('connected', { state: 'open', paired: this.pairingRegistered });
       this.instance.wuid = this.client.user.id.replace(/:\d+/, '');
       try {
         const profilePic = await this.profilePicture(this.instance.wuid);
@@ -512,11 +570,17 @@ export class BaileysStartupService extends ChannelStartupService {
         profileName: await this.getProfileName(),
         profilePictureUrl: this.instance.profilePictureUrl,
         ...this.stateConnection,
+        diagnostic,
       });
     }
 
     if (connection === 'connecting') {
-      this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+      diagnostic = this.emitConnectionDiagnostic('connecting', { state: 'connecting', paired: this.pairingRegistered });
+      this.sendDataWebhook(Events.CONNECTION_UPDATE, {
+        instance: this.instance.name,
+        ...this.stateConnection,
+        diagnostic,
+      });
     }
   }
 
@@ -573,8 +637,28 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
-  private async createClient(number?: string): Promise<WASocket> {
-    this.instance.authState = await this.defineAuthState();
+  private async createClient(number?: string, mayContinue: () => boolean = () => true): Promise<WASocket> {
+    try {
+      const authState = await this.defineAuthState();
+      if (!mayContinue()) throw new Error('Connection recovery cancelled');
+      this.instance.authState = authState;
+      if (this.pairingError === 'credentials_read_failed') {
+        this.emitConnectionDiagnostic('storage_recovered');
+        this.pairingError = null;
+      }
+    } catch (error) {
+      if (error?.message === 'Connection recovery cancelled') throw error;
+      const problem =
+        error?.message === 'Failed to persist WhatsApp credentials'
+          ? 'credentials_write_failed'
+          : 'credentials_read_failed';
+      if (this.pairingError !== problem)
+        this.emitConnectionDiagnostic(
+          problem === 'credentials_read_failed' ? 'storage_read_failed' : 'storage_write_failed',
+        );
+      this.pairingError = problem;
+      throw error;
+    }
 
     const session = this.configService.get<ConfigSessionPhone>('CONFIG_SESSION_PHONE');
 
@@ -693,6 +777,7 @@ export class BaileysStartupService extends ChannelStartupService {
       },
     };
 
+    if (!mayContinue()) throw new Error('Connection recovery cancelled');
     this.endSession = false;
 
     this.client = makeWASocket(socketConfig);
@@ -720,22 +805,37 @@ export class BaileysStartupService extends ChannelStartupService {
     return this.client;
   }
 
-  public async connectToWhatsapp(number?: string): Promise<WASocket> {
+  public async connectToWhatsapp(number?: string, recovery = false): Promise<WASocket> {
+    if (this.connectionAttempt) return this.connectionAttempt;
+    if (!recovery) this.connectionRecovery.cancel();
+    const attempt = (async () => {
+      try {
+        await Promise.all([this.loadChatwoot(), this.loadSettings(), this.loadWebhook(), this.loadProxy()]);
+
+        this.messageProcessor.mount({
+          onMessageReceive: this.messageHandle['messages.upsert'].bind(this),
+        });
+
+        return await this.createClient(
+          number,
+          recovery
+            ? () =>
+                !this.endSession &&
+                waMonitor.waInstances[this.instance.name] === this &&
+                ![401, 402, 403, 406].includes(this.stateConnection.statusReason)
+            : () => true,
+        );
+      } catch (error) {
+        this.logger.error(error);
+        if (!recovery) this.connectionRecovery.schedule();
+        throw new InternalServerErrorException(error?.toString());
+      }
+    })();
+    this.connectionAttempt = attempt;
     try {
-      this.loadChatwoot();
-      this.loadSettings();
-      this.loadWebhook();
-      this.loadProxy();
-
-      // Remontar o messageProcessor para garantir que está funcionando após reconexão
-      this.messageProcessor.mount({
-        onMessageReceive: this.messageHandle['messages.upsert'].bind(this),
-      });
-
-      return await this.createClient(number);
-    } catch (error) {
-      this.logger.error(error);
-      throw new InternalServerErrorException(error?.toString());
+      return await attempt;
+    } finally {
+      if (this.connectionAttempt === attempt) this.connectionAttempt = undefined;
     }
   }
 
@@ -1873,9 +1973,12 @@ export class BaileysStartupService extends ChannelStartupService {
   };
 
   private eventHandler() {
+    const eventClient = this.client;
+    const authState = this.instance.authState;
     this.client.ev.process(async (events) => {
       this.eventProcessingQueue = this.eventProcessingQueue.then(async () => {
         try {
+          if (eventClient !== this.client) return;
           if (!this.endSession) {
             const database = this.configService.get<Database>('DATABASE');
             const settings = await this.findSettings();
@@ -1899,13 +2002,29 @@ export class BaileysStartupService extends ChannelStartupService {
               this.sendDataWebhook(Events.CALL, call);
             }
 
-            if (events['connection.update']) {
-              this.connectionUpdate(events['connection.update']);
-            }
-
-            if (events['creds.update']) {
-              this.instance.authState.saveCreds();
-            }
+            await processBaileysAuthEvents(
+              events,
+              async () => {
+                try {
+                  await authState.saveCreds();
+                  if (this.pairingError) this.emitConnectionDiagnostic('storage_recovered');
+                  this.pairingError = null;
+                } catch (error) {
+                  if (this.pairingError !== 'credentials_write_failed')
+                    this.emitConnectionDiagnostic('storage_write_failed');
+                  this.pairingError = 'credentials_write_failed';
+                  throw error;
+                }
+                if (this.pairingRegistered) {
+                  delete this.instance.qrcode.base64;
+                  delete this.instance.qrcode.code;
+                  delete this.instance.qrcode.pairingCode;
+                }
+              },
+              async (update) => {
+                await this.connectionUpdate(update);
+              },
+            );
 
             if (events['messaging-history.set']) {
               const payload = events['messaging-history.set'];
@@ -2292,6 +2411,9 @@ export class BaileysStartupService extends ChannelStartupService {
     options?: Options,
     isIntegration = false,
   ) {
+    if (this.connectionStatus.state !== 'open') {
+      throw new BadRequestException('Connection Closed: WhatsApp transport is not open');
+    }
     const isWA = (await this.whatsappNumber({ numbers: [number] }))?.shift();
 
     if (!isWA.exists && !isJidGroup(isWA.jid) && !isWA.jid.includes('@broadcast')) {

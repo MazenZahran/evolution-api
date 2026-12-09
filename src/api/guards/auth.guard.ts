@@ -2,7 +2,8 @@ import { InstanceDto } from '@api/dto/instance.dto';
 import { prismaRepository } from '@api/server.module';
 import { Auth, configService, Database } from '@config/env.config';
 import { Logger } from '@config/logger.config';
-import { ForbiddenException, UnauthorizedException } from '@exceptions';
+import { UnauthorizedException } from '@exceptions';
+import { isSystemKey } from '@utils/system-diagnostic';
 import { NextFunction, Request, Response } from 'express';
 
 const logger = new Logger('GUARD');
@@ -20,9 +21,6 @@ async function apikey(req: Request, _: Response, next: NextFunction) {
     return next();
   }
 
-  if ((req.originalUrl.includes('/instance/create') || req.originalUrl.includes('/instance/fetchInstances')) && !key) {
-    throw new ForbiddenException('Missing global api key', 'The global api key must be set');
-  }
   const param = req.params as unknown as InstanceDto;
 
   try {
@@ -30,7 +28,7 @@ async function apikey(req: Request, _: Response, next: NextFunction) {
       const instance = await prismaRepository.instance.findUnique({
         where: { name: param.instanceName },
       });
-      if (instance.token === key) {
+      if (instance?.token === key) {
         return next();
       }
     } else {
@@ -50,4 +48,11 @@ async function apikey(req: Request, _: Response, next: NextFunction) {
   throw new UnauthorizedException();
 }
 
-export const authGuard = { apikey };
+function globalApikey(req: Request, _: Response, next: NextFunction) {
+  if (!isSystemKey(configService.get<Auth>('AUTHENTICATION').API_KEY.KEY, req.get('apikey'))) {
+    throw new UnauthorizedException();
+  }
+  next();
+}
+
+export const authGuard = { apikey, globalApikey };

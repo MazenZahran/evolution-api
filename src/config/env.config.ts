@@ -192,6 +192,7 @@ export type WaBusiness = {
   URL: string;
   VERSION: string;
   LANGUAGE: string;
+  APP_SECRET?: string;
 };
 
 export type EventsWebhook = {
@@ -729,6 +730,8 @@ export class ConfigService {
         URL: process.env.WA_BUSINESS_URL || 'https://graph.facebook.com',
         VERSION: process.env.WA_BUSINESS_VERSION || 'v18.0',
         LANGUAGE: process.env.WA_BUSINESS_LANGUAGE || 'en',
+        // E1: سرّ تطبيق Meta للتحقّق من توقيع X-Hub-Signature-256 على الـ webhooks.
+        APP_SECRET: process.env.WA_BUSINESS_APP_SECRET || '',
       },
       LOG: {
         LEVEL:

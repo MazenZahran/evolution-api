@@ -34,7 +34,13 @@ lerna-debug.log*
 # Project related
 /instances/*
 !/instances/.gitkeep
-/test/
+/test/*
+!/test/baileys-pairing-lifecycle.test.ts
+!/test/live-baileys-connection.test.ts
+!/test/session-restoration.test.ts
+!/test/connection-recovery.test.ts
+!/test/session-diagnostic.test.ts
+!/test/system-diagnostic.test.ts
 /src/env.yml
 /store
 *.env

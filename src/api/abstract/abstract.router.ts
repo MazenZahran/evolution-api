@@ -26,6 +26,26 @@ export abstract class RouterBroker {
     return route;
   }
 
+  // يوحّد التحقّق من الـ schema ورمي BadRequestException (بصيغة {property, message})
+  // المستعملة في مسارات المجموعات — كانت مكرّرة حرفياً في أربع دوال.
+  private validateOrThrow(ref: any, schema: JSONSchema7) {
+    const v = validate(ref, schema);
+
+    if (v.valid) {
+      return;
+    }
+
+    const message: any[] = v.errors.map(({ property, stack, schema }) => {
+      const msg = schema['description'] ? schema['description'] : stack.replace('instance.', '');
+      return {
+        property: property.replace('instance.', ''),
+        message: msg,
+      };
+    });
+    logger.error([...message]);
+    throw new BadRequestException(...message);
+  }
+
   public async dataValidate<T>(args: DataValidate<T>) {
     const { request, schema, ClassRef, execute } = args;
 
@@ -33,8 +53,16 @@ export abstract class RouterBroker {
     const body = request.body;
     const instance = request.params as unknown as InstanceDto;
 
+    // E4: احتفظ باسم الـ instance القادم من المسار (تحقّقت منه الـ guards) قبل دمج
+    // الـ query — وإلا سمح ?instanceName=other بتجاوز العزل بين المستأجرين.
+    const pathInstanceName = instance?.instanceName;
+
     if (request?.query && Object.keys(request.query).length > 0) {
       Object.assign(instance, request.query);
+    }
+
+    if (pathInstanceName) {
+      instance.instanceName = pathInstanceName;
     }
 
     if (request.originalUrl.includes('/instance/create')) {
@@ -71,24 +99,7 @@ export abstract class RouterBroker {
 
     Object.assign(ref, request.body);
 
-    const v = validate(ref, schema);
-
-    if (!v.valid) {
-      const message: any[] = v.errors.map(({ property, stack, schema }) => {
-        let message: string;
-        if (schema['description']) {
-          message = schema['description'];
-        } else {
-          message = stack.replace('instance.', '');
-        }
-        return {
-          property: property.replace('instance.', ''),
-          message,
-        };
-      });
-      logger.error([...message]);
-      throw new BadRequestException(...message);
-    }
+    this.validateOrThrow(ref, schema);
 
     return await execute(instance, ref);
   }
@@ -121,24 +132,7 @@ export abstract class RouterBroker {
 
     Object.assign(ref, body);
 
-    const v = validate(ref, schema);
-
-    if (!v.valid) {
-      const message: any[] = v.errors.map(({ property, stack, schema }) => {
-        let message: string;
-        if (schema['description']) {
-          message = schema['description'];
-        } else {
-          message = stack.replace('instance.', '');
-        }
-        return {
-          property: property.replace('instance.', ''),
-          message,
-        };
-      });
-      logger.error([...message]);
-      throw new BadRequestException(...message);
-    }
+    this.validateOrThrow(ref, schema);
 
     return await execute(instance, ref);
   }
@@ -163,24 +157,7 @@ export abstract class RouterBroker {
     Object.assign(body, inviteCode);
     Object.assign(ref, body);
 
-    const v = validate(ref, schema);
-
-    if (!v.valid) {
-      const message: any[] = v.errors.map(({ property, stack, schema }) => {
-        let message: string;
-        if (schema['description']) {
-          message = schema['description'];
-        } else {
-          message = stack.replace('instance.', '');
-        }
-        return {
-          property: property.replace('instance.', ''),
-          message,
-        };
-      });
-      logger.error([...message]);
-      throw new BadRequestException(...message);
-    }
+    this.validateOrThrow(ref, schema);
 
     return await execute(instance, ref);
   }
@@ -202,24 +179,7 @@ export abstract class RouterBroker {
     Object.assign(body, getParticipants);
     Object.assign(ref, body);
 
-    const v = validate(ref, schema);
-
-    if (!v.valid) {
-      const message: any[] = v.errors.map(({ property, stack, schema }) => {
-        let message: string;
-        if (schema['description']) {
-          message = schema['description'];
-        } else {
-          message = stack.replace('instance.', '');
-        }
-        return {
-          property: property.replace('instance.', ''),
-          message,
-        };
-      });
-      logger.error([...message]);
-      throw new BadRequestException(...message);
-    }
+    this.validateOrThrow(ref, schema);
 
     return await execute(instance, ref);
   }

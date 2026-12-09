@@ -3,7 +3,12 @@ version: "3.8"
 services:
   api:
     container_name: evolution_api
-    image: evoapicloud/evolution-api:latest
+    # Build from local source so Hetzner deploys include our patches
+    # (public evoapicloud image alone would ignore local TypeScript changes).
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: elegenterp/evolution-api:local
     restart: always
     depends_on:
       - redis
@@ -17,6 +22,9 @@ services:
       - dokploy-network
     env_file:
       - .env
+    environment:
+      # Compose DNS — never localhost (that is the API container, not Redis).
+      CACHE_REDIS_URI: redis://redis:6379/6
     expose:
       - "8080"
 

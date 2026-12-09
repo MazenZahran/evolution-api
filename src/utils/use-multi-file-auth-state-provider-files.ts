@@ -51,10 +51,10 @@ export class AuthStateProvider {
   private readonly logger = new Logger('AuthStateProvider');
 
   public async authStateProvider(instance: string): Promise<AuthState> {
-    const [, error] = await this.providerFiles.create(instance);
-    if (error) {
-      this.logger.error(['Failed to create folder on file server', error?.message, error?.stack]);
-      return;
+    const [created, error] = await this.providerFiles.create(instance);
+    if (error && created?.status !== 409) {
+      this.logger.error({ event: 'session.storage_unavailable', operation: 'create' });
+      throw new Error('Failed to load WhatsApp credentials');
     }
 
     const writeData = async (data: any, key: string): Promise<any> => {
@@ -64,6 +64,7 @@ export class AuthStateProvider {
       });
       if (error) {
         // this.logger.error(['writeData', error?.message, error?.stack]);
+        if (key === 'creds') throw new Error('Failed to persist WhatsApp credentials');
         return;
       }
       return response;
@@ -73,10 +74,15 @@ export class AuthStateProvider {
       const [response, error] = await this.providerFiles.read(instance, key);
       if (error) {
         // this.logger.error(['readData', error?.message, error?.stack]);
+        if (key === 'creds' && response?.status !== 404) throw new Error('Failed to load WhatsApp credentials');
         return;
       }
       if (isNotEmpty(response?.data)) {
-        return JSON.parse(JSON.stringify(response.data), BufferJSON.reviver);
+        const value = JSON.parse(JSON.stringify(response.data), BufferJSON.reviver);
+        if (key === 'creds' && (!value || typeof value !== 'object' || Array.isArray(value))) {
+          throw new Error('Failed to load WhatsApp credentials');
+        }
+        return value;
       }
     };
 

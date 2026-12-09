@@ -51,6 +51,10 @@ class Redis {
       return this.client;
     }
   }
+  // Observation must not create/reconnect a client or enqueue commands offline.
+  peekConnection(): RedisClientType | null {
+    return this.client;
+  }
 }
 
 export const redisClient = new Redis();

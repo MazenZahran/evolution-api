@@ -7,6 +7,7 @@ import { CacheConf, Chatwoot, ConfigService, Database, DelInstance, ProviderSess
 import { Logger } from '@config/logger.config';
 import { INSTANCE_DIR, STORE_DIR } from '@config/path.config';
 import { NotFoundException } from '@exceptions';
+import { restoreSavedInstance } from '@utils/restore-saved-instance';
 import { execFileSync } from 'child_process';
 import EventEmitter2 from 'eventemitter2';
 import { rmSync } from 'fs';
@@ -293,48 +294,24 @@ export class WAMonitoringService {
       ownerJid: instanceData.ownerJid,
     });
 
-    if (instanceData.connectionStatus === 'open' || instanceData.connectionStatus === 'connecting') {
-      this.logger.info(
-        `Auto-connecting instance "${instanceData.instanceName}" (status: ${instanceData.connectionStatus})`,
-      );
-      await instance.connectToWhatsapp();
-    } else {
-      this.logger.info(
-        `Skipping auto-connect for instance "${instanceData.instanceName}" (status: ${instanceData.connectionStatus || 'close'})`,
-      );
-    }
-
-    this.waInstances[instanceData.instanceName] = instance;
+    await restoreSavedInstance({
+      instance,
+      register: (restored) => {
+        this.waInstances[instanceData.instanceName] = restored;
+      },
+      shouldConnect: instanceData.connectionStatus === 'open' || instanceData.connectionStatus === 'connecting',
+      connect: (restored) => restored.connectToWhatsapp(),
+      failed: () => {
+        this.logger.error({ event: 'instance.restore_failed', instance: instanceData.instanceName });
+        instance.emitConnectionDiagnostic('restore_failed');
+      },
+    });
   }
 
   private async loadInstancesFromRedis() {
-    const keys = await this.cache.keys();
-
-    if (keys?.length > 0) {
-      await Promise.all(
-        keys.map(async (k) => {
-          const instanceData = await this.prismaRepository.instance.findUnique({
-            where: { id: k.split(':')[1] },
-          });
-
-          if (!instanceData) {
-            return;
-          }
-
-          const instance = {
-            instanceId: k.split(':')[1],
-            instanceName: k.split(':')[2],
-            integration: instanceData.integration,
-            token: instanceData.token,
-            number: instanceData.number,
-            businessId: instanceData.businessId,
-            connectionStatus: instanceData.connectionStatus as any, // Pass connection status
-          };
-
-          this.setInstance(instance);
-        }),
-      );
-    }
+    // Instance metadata is always saved in Prisma; Redis stores its auth hash.
+    // Redis key prefixes/modules are not instance IDs or names.
+    await this.loadInstancesFromDatabasePostgres();
   }
 
   private async loadInstancesFromDatabasePostgres() {
@@ -350,7 +327,7 @@ export class WAMonitoringService {
 
     await Promise.all(
       instances.map(async (instance) => {
-        this.setInstance({
+        await this.setInstance({
           instanceId: instance.id,
           instanceName: instance.name,
           integration: instance.integration,
@@ -376,13 +353,15 @@ export class WAMonitoringService {
         const instance = await this.prismaRepository.instance.findUnique({
           where: { id: instanceId },
         });
+        if (!instance) return;
 
-        this.setInstance({
+        await this.setInstance({
           instanceId: instance.id,
           instanceName: instance.name,
           integration: instance.integration,
           token: instance.token,
           businessId: instance.businessId,
+          ownerJid: instance.ownerJid,
           connectionStatus: instance.connectionStatus as any, // Pass connection status
         });
       }),

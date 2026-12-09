@@ -10,6 +10,7 @@ import { Events, Integration, wa } from '@api/types/wa.types';
 import { Auth, Chatwoot, ConfigService, HttpServer, WaBusiness } from '@config/env.config';
 import { Logger } from '@config/logger.config';
 import { BadRequestException, InternalServerErrorException, UnauthorizedException } from '@exceptions';
+import { ENGINE_RUN_ID, ENGINE_STARTED_AT, SESSION_DIAGNOSTICS_VERSION } from '@utils/session-diagnostic';
 import { delay } from 'baileys';
 import { isArray, isURL } from 'class-validator';
 import EventEmitter2 from 'eventemitter2';
@@ -320,10 +321,14 @@ export class InstanceController {
       }
 
       if (state == 'connecting') {
+        if (instance.pairingRegistered) return await this.connectionState({ instanceName });
         return instance.qrCode;
       }
 
       if (state == 'close') {
+        if (instance.pairingRegistered && instance.connectionStatus.statusReason === 515) {
+          return await this.connectionState({ instanceName });
+        }
         await instance.connectToWhatsapp(number);
 
         await delay(2000);
@@ -391,10 +396,21 @@ export class InstanceController {
   }
 
   public async connectionState({ instanceName }: InstanceDto) {
+    const session = this.waMonitor.waInstances[instanceName];
+    const connection = session?.connectionStatus;
+    const state = connection?.state;
     return {
       instance: {
         instanceName: instanceName,
-        state: this.waMonitor.waInstances[instanceName]?.connectionStatus?.state,
+        state,
+        paired: session?.pairingRegistered ?? false,
+        pairingError: session?.pairingError ?? null,
+        lastDisconnect: session?.lastDisconnect ?? null,
+        engineStartedAt: ENGINE_STARTED_AT,
+        engineRunId: ENGINE_RUN_ID,
+        diagnosticsVersion: SESSION_DIAGNOSTICS_VERSION,
+        statusReason: connection?.statusReason ?? null,
+        ownerJid: state === 'open' ? session?.wuid : null,
       },
     };
   }

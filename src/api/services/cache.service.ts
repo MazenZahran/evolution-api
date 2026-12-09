@@ -22,17 +22,24 @@ export class CacheService {
 
   public async hGet(key: string, field: string) {
     if (!this.cache) {
+      if (field === 'creds') throw new Error('Failed to load WhatsApp credentials');
       return null;
     }
     try {
       const data = await this.cache.hGet(key, field);
+      if (field === 'creds' && data === undefined) throw new Error('Failed to load WhatsApp credentials');
 
       if (data) {
-        return JSON.parse(data, BufferJSON.reviver);
+        const value = JSON.parse(data, BufferJSON.reviver);
+        if (field === 'creds' && (!value || typeof value !== 'object' || Array.isArray(value))) {
+          throw new Error('Failed to load WhatsApp credentials');
+        }
+        return value;
       }
 
       return null;
     } catch (error) {
+      if (field === 'creds') throw new Error('Failed to load WhatsApp credentials');
       this.logger.error(error);
       return null;
     }
@@ -47,6 +54,7 @@ export class CacheService {
 
   public async hSet(key: string, field: string, value: any) {
     if (!this.cache) {
+      if (field === 'creds') throw new Error('Failed to persist WhatsApp credentials');
       return;
     }
     try {
@@ -54,6 +62,7 @@ export class CacheService {
 
       await this.cache.hSet(key, field, json);
     } catch (error) {
+      if (field === 'creds') throw new Error('Failed to persist WhatsApp credentials');
       this.logger.error(error);
     }
   }

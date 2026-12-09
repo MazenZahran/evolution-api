@@ -5,9 +5,11 @@ import { ChannelRouter } from '@api/integrations/channel/channel.router';
 import { ChatbotRouter } from '@api/integrations/chatbot/chatbot.router';
 import { EventRouter } from '@api/integrations/event/event.router';
 import { StorageRouter } from '@api/integrations/storage/storage.router';
-import { waMonitor } from '@api/server.module';
-import { configService, Database, Facebook } from '@config/env.config';
+import { prismaRepository, waMonitor } from '@api/server.module';
+import { redisClient } from '@cache/rediscache.client';
+import { CacheConf, configService, Database, Facebook } from '@config/env.config';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
+import { systemDiagnostic } from '@utils/system-diagnostic';
 import { NextFunction, Request, Response, Router } from 'express';
 import fs from 'fs';
 import mimeTypes from 'mime-types';
@@ -55,7 +57,7 @@ const metricsIPWhitelist = (req: Request, res: Response, next: NextFunction) => 
     req.headers['x-forwarded-for'],
   ].filter((ip) => ip !== undefined);
 
-  if (allowedIPs.filter((ip) => clientIPs.includes(ip)) === 0) {
+  if (allowedIPs.filter((ip) => clientIPs.includes(ip)).length === 0) {
     return res.status(403).send('Forbidden: IP not allowed');
   }
 
@@ -191,6 +193,18 @@ router.get('/assets/*', (req, res) => {
 });
 
 router
+  .get('/system/diagnostics', authGuard.globalApikey, async (_req, res) => {
+    const enabled = configService.get<CacheConf>('CACHE').REDIS.ENABLED;
+    const client = redisClient.peekConnection();
+    const redis = enabled
+      ? async () => {
+          if (!client?.isReady) throw new Error('Redis unavailable');
+          await client.ping();
+        }
+      : null;
+    res.set('Cache-Control', 'no-store');
+    return res.status(HttpStatus.OK).json(await systemDiagnostic(() => prismaRepository.$queryRaw`SELECT 1`, redis));
+  })
   .use((req, res, next) => telemetry.collectTelemetry(req, res, next))
 
   .get('/', async (req, res) => {
@@ -206,12 +220,12 @@ router
   })
   .post('/verify-creds', authGuard['apikey'], async (req, res) => {
     const facebookConfig = configService.get<Facebook>('FACEBOOK');
+    // E5: لا نُعيد USER_TOKEN (سرّ) في الاستجابة — نكتفي بمعرّفات غير الحسّاسة.
     return res.status(HttpStatus.OK).json({
       status: HttpStatus.OK,
       message: 'Credentials are valid',
       facebookAppId: facebookConfig.APP_ID,
       facebookConfigId: facebookConfig.CONFIG_ID,
-      facebookUserToken: facebookConfig.USER_TOKEN,
     });
   })
   .use('/instance', new InstanceRouter(configService, ...guards).router)

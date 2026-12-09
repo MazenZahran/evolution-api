@@ -6,15 +6,7 @@ import { ProviderFiles } from '@api/provider/sessions';
 import { PrismaRepository } from '@api/repository/repository.service';
 import { HttpStatus, router } from '@api/routes/index.router';
 import { eventManager, waMonitor } from '@api/server.module';
-import {
-  Auth,
-  configService,
-  Cors,
-  HttpServer,
-  ProviderSession,
-  Sentry as SentryConfig,
-  Webhook,
-} from '@config/env.config';
+import { configService, Cors, HttpServer, ProviderSession, Sentry as SentryConfig, Webhook } from '@config/env.config';
 import { onUnexpectedError } from '@config/error.config';
 import { Logger } from '@config/logger.config';
 import { ROOT_DIR } from '@config/path.config';
@@ -60,7 +52,14 @@ async function bootstrap() {
       credentials: configService.get<Cors>('CORS').CREDENTIALS,
     }),
     urlencoded({ extended: true, limit: '136mb' }),
-    json({ limit: '136mb' }),
+    // E1: نلتقط الجسم الخام كي يمكن التحقّق من توقيع Meta (X-Hub-Signature-256)
+    // على البايتات الأصلية بالضبط — إعادة تسلسل req.body لا تُطابق ما وقّعته Meta.
+    json({
+      limit: '136mb',
+      verify: (req: Request & { rawBody?: Buffer }, _res, buf) => {
+        req.rawBody = buf;
+      },
+    }),
     compression(),
   );
 
@@ -81,9 +80,10 @@ async function bootstrap() {
           const tzoffset = new Date().getTimezoneOffset() * 60000; //offset in milliseconds
           const localISOTime = new Date(Date.now() - tzoffset).toISOString();
           const now = localISOTime;
-          const globalApiKey = configService.get<Auth>('AUTHENTICATION').API_KEY.KEY;
           const serverUrl = configService.get<HttpServer>('SERVER').URL;
 
+          // E2: لا نُدرج المفتاح العام (api_key) في حمولة webhook الأخطاء —
+          // إرساله إلى طرف خارجي يسرّب المفتاح الرئيسي دون أي فائدة تشخيصية.
           const errorData = {
             event: 'error',
             data: {
@@ -95,7 +95,6 @@ async function bootstrap() {
               },
             },
             date_time: now,
-            api_key: globalApiKey,
             server_url: serverUrl,
           };
 
@@ -104,7 +103,7 @@ async function bootstrap() {
           const baseURL = webhook.EVENTS.ERRORS_WEBHOOK;
           const httpService = axios.create({ baseURL });
 
-          httpService.post('', errorData);
+          httpService.post('', errorData).catch((e) => logger.error('errors-webhook delivery failed: ' + e));
         }
 
         return res.status(err['status'] || 500).json({
