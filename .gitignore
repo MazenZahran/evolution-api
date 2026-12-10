@@ -41,6 +41,8 @@ lerna-debug.log*
 !/test/connection-recovery.test.ts
 !/test/session-diagnostic.test.ts
 !/test/system-diagnostic.test.ts
+!/test/webhook-auth.test.ts
+!/test/stuck-connecting-lifecycle.test.ts
 /src/env.yml
 /store
 *.env

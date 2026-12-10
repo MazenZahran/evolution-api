@@ -84,6 +84,7 @@ import { processBaileysAuthEvents } from '@utils/baileys-pairing-lifecycle';
 import { ConnectionRecovery } from '@utils/connection-recovery';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
+import { isClosedSocketLogoutError, nextConnectingSince } from '@utils/instanceLifecycle';
 import { liveBaileysConnection } from '@utils/live-baileys-connection';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
@@ -288,11 +289,20 @@ export class BaileysStartupService extends ChannelStartupService {
     return liveBaileysConnection(this.stateConnection, this.client?.ws?.isOpen);
   }
 
-  public async logoutInstance() {
+  public async logoutInstance(options?: { allowClosedSocket?: boolean }) {
     this.endSession = true;
     this.connectionRecovery.cancel();
     this.messageProcessor.onDestroy();
-    await this.client?.logout('Log out instance: ' + this.instanceName);
+    this.connectingSince = null;
+
+    try {
+      await this.client?.logout('Log out instance: ' + this.instanceName);
+    } catch (error) {
+      const socketClosed = !this.client?.ws?.isOpen && isClosedSocketLogoutError(error);
+      if (!(options?.allowClosedSocket && socketClosed)) {
+        throw error;
+      }
+    }
 
     this.client?.ws?.close();
 
@@ -450,10 +460,22 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (connection) {
+      const statusReason = (lastDisconnect?.error as Boom)?.output?.statusCode ?? 200;
       this.stateConnection = {
         state: connection,
-        statusReason: (lastDisconnect?.error as Boom)?.output?.statusCode ?? 200,
+        statusReason,
       };
+      this.connectingSince = nextConnectingSince(this.connectingSince, {
+        state: connection,
+        paired: this.pairingRegistered,
+        statusReason,
+        hasQr: Boolean(qr),
+      });
+    } else if (qr) {
+      this.connectingSince = nextConnectingSince(this.connectingSince, {
+        paired: this.pairingRegistered,
+        hasQr: true,
+      });
     }
 
     if (connection === 'close') {

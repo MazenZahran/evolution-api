@@ -4,6 +4,7 @@ import { WAMonitoringService } from '@api/services/monitor.service';
 import { wa } from '@api/types/wa.types';
 import { configService, Log, Webhook } from '@config/env.config';
 import { Logger } from '@config/logger.config';
+import { buildGlobalWebhookHeaders, sanitizeWebhookUrl } from '@utils/webhookAuth';
 // import { BadRequestException } from '@exceptions';
 import axios, { AxiosInstance } from 'axios';
 import * as jwt from 'jsonwebtoken';
@@ -95,7 +96,7 @@ export class WebhookController extends EventController implements EventControlle
       event,
       instance: instanceName,
       data,
-      destination: instance?.url || `${webhookConfig.GLOBAL.URL}/${transformedWe}`,
+      destination: sanitizeWebhookUrl(instance?.url || `${webhookConfig.GLOBAL.URL}/${transformedWe}`),
       date_time: dateTime,
       sender,
       server_url: serverUrl,
@@ -111,11 +112,12 @@ export class WebhookController extends EventController implements EventControlle
         } else {
           baseURL = instance?.url;
         }
+        const safeBaseURL = sanitizeWebhookUrl(baseURL);
 
         if (enabledLog) {
           const logData = {
             local: `${origin}.sendData-Webhook`,
-            url: baseURL,
+            url: safeBaseURL,
             ...webhookData,
           };
 
@@ -130,7 +132,13 @@ export class WebhookController extends EventController implements EventControlle
               timeout: webhookConfig.REQUEST?.TIMEOUT_MS ?? 30000,
             });
 
-            await this.retryWebhookRequest(httpService, webhookData, `${origin}.sendData-Webhook`, baseURL, serverUrl);
+            await this.retryWebhookRequest(
+              httpService,
+              webhookData,
+              `${origin}.sendData-Webhook`,
+              safeBaseURL,
+              serverUrl,
+            );
           }
         } catch (error) {
           this.logger.error({
@@ -142,7 +150,7 @@ export class WebhookController extends EventController implements EventControlle
             error: error?.errno,
             stack: error?.stack,
             name: error?.name,
-            url: baseURL,
+            url: safeBaseURL,
             server_url: serverUrl,
           });
         }
@@ -156,11 +164,13 @@ export class WebhookController extends EventController implements EventControlle
         if (webhookConfig.GLOBAL.WEBHOOK_BY_EVENTS) {
           globalURL = `${globalURL}/${transformedWe}`;
         }
+        const safeGlobalURL = sanitizeWebhookUrl(globalURL);
+        const globalHeaders = buildGlobalWebhookHeaders(webhookConfig.GLOBAL.AUTH_TOKEN);
 
         if (enabledLog) {
           const logData = {
             local: `${origin}.sendData-Webhook-Global`,
-            url: globalURL,
+            url: safeGlobalURL,
             ...webhookData,
           };
 
@@ -171,6 +181,7 @@ export class WebhookController extends EventController implements EventControlle
           if (regex.test(globalURL)) {
             const httpService = axios.create({
               baseURL: globalURL,
+              headers: globalHeaders,
               timeout: webhookConfig.REQUEST?.TIMEOUT_MS ?? 30000,
             });
 
@@ -178,7 +189,7 @@ export class WebhookController extends EventController implements EventControlle
               httpService,
               webhookData,
               `${origin}.sendData-Webhook-Global`,
-              globalURL,
+              safeGlobalURL,
               serverUrl,
             );
           }
@@ -192,7 +203,7 @@ export class WebhookController extends EventController implements EventControlle
             error: error?.errno,
             stack: error?.stack,
             name: error?.name,
-            url: globalURL,
+            url: safeGlobalURL,
             server_url: serverUrl,
           });
         }

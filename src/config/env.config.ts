@@ -274,6 +274,7 @@ export type GlobalWebhook = {
   URL: string;
   ENABLED: boolean;
   WEBHOOK_BY_EVENTS: boolean;
+  AUTH_TOKEN?: string;
 };
 
 export type GlobalPusher = {
@@ -752,6 +753,7 @@ export class ConfigService {
           URL: process.env?.WEBHOOK_GLOBAL_URL || '',
           ENABLED: process.env?.WEBHOOK_GLOBAL_ENABLED === 'true',
           WEBHOOK_BY_EVENTS: process.env?.WEBHOOK_GLOBAL_WEBHOOK_BY_EVENTS === 'true',
+          AUTH_TOKEN: process.env?.WEBHOOK_GLOBAL_AUTH_TOKEN || '',
         },
         EVENTS: {
           APPLICATION_STARTUP: process.env?.WEBHOOK_EVENTS_APPLICATION_STARTUP === 'true',

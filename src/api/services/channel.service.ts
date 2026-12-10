@@ -37,6 +37,7 @@ export class ChannelStartupService {
   public readonly instance: wa.Instance = {};
   public pairingError: 'credentials_write_failed' | 'credentials_read_failed' | null = null;
   public lastDisconnect: { at: string; statusReason: number | null; eventId: string } | null = null;
+  public connectingSince: string | null = null;
   private diagnosticSequence = 0;
 
   public emitConnectionDiagnostic(kind: SessionDiagnosticKind, facts: SessionDiagnosticFacts = {}) {

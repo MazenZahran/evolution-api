@@ -10,6 +10,7 @@ import { Events, Integration, wa } from '@api/types/wa.types';
 import { Auth, Chatwoot, ConfigService, HttpServer, WaBusiness } from '@config/env.config';
 import { Logger } from '@config/logger.config';
 import { BadRequestException, InternalServerErrorException, UnauthorizedException } from '@exceptions';
+import { isClosedSocketLogoutError } from '@utils/instanceLifecycle';
 import { ENGINE_RUN_ID, ENGINE_STARTED_AT, SESSION_DIAGNOSTICS_VERSION } from '@utils/session-diagnostic';
 import { delay } from 'baileys';
 import { isArray, isURL } from 'class-validator';
@@ -405,6 +406,7 @@ export class InstanceController {
         state,
         paired: session?.pairingRegistered ?? false,
         pairingError: session?.pairingError ?? null,
+        connectingSince: session?.connectingSince ?? null,
         lastDisconnect: session?.lastDisconnect ?? null,
         engineStartedAt: ENGINE_STARTED_AT,
         engineRunId: ENGINE_RUN_ID,
@@ -471,8 +473,20 @@ export class InstanceController {
       const waInstances = this.waMonitor.waInstances[instanceName];
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED) waInstances?.clearCacheChatwoot();
 
-      if (instance.state === 'connecting' || instance.state === 'open') {
+      if (instance.state === 'open') {
         await this.logout({ instanceName });
+      } else if (instance.state === 'connecting') {
+        try {
+          if (typeof waInstances?.logoutInstance === 'function') {
+            await waInstances.logoutInstance({ allowClosedSocket: true });
+          } else {
+            await this.logout({ instanceName });
+          }
+        } catch (error) {
+          if (!isClosedSocketLogoutError(error)) {
+            throw error;
+          }
+        }
       }
 
       try {
